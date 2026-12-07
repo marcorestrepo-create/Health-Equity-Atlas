@@ -11,11 +11,13 @@ export function serveStatic(app: Express) {
     );
   }
 
-  // 1. Dynamic per-page meta injection (server/seo.ts). Runs FIRST so requests
-  //    for /, /county/:fips, /states/:slug, /methods, /about, /contact get an
+  // 1. Dynamic per-page HTML (server/seo.ts). Runs FIRST so requests for
+  //    /, /county/:fips, /states/:slug, /methods, /about, /contact get an
   //    index.html with route-specific <title>, meta, OG/Twitter, canonical and
-  //    JSON-LD. Everything else (assets, /api, .xml, .txt, other routes) falls
-  //    through untouched.
+  //    JSON-LD. County and state responses also replace the shared body with
+  //    a unique article. Everything else (assets, /api, .xml, .txt, other
+  //    routes) falls through untouched. Pre-rendered files under
+  //    /county/:fips and /states/:slug are therefore not what crawlers see.
   registerSeoMiddleware(app, distPath);
 
   // 2. Serve pre-rendered path-style routes (/topics/*, /intervention/*, /map,
