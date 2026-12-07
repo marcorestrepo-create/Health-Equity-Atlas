@@ -13,6 +13,10 @@
     -->
     <script>
       (function () {
+        // Set before first paint so county/state crawlable snapshots
+        // (html.js #seo-snapshot) stay hidden for scripted visitors.
+        // Non-JS clients never get this class and see the article instead.
+        document.documentElement.classList.add("js");
         if (location.hash && location.hash.indexOf("#/") === 0) {
           var path = location.hash.slice(1); // "#/county/40031" -> "/county/40031"
           history.replaceState(null, "", path + location.search);

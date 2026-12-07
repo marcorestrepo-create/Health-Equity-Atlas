@@ -555,6 +555,10 @@ async function main() {
   console.log(`[prerender] ${TOPICS.length} topic hubs written`);
 
   // ─── County routes ───
+  // Production responses for /county/:fips and /states/:slug are built by
+  // server/seo.ts, which runs before these files are consulted and injects
+  // the crawlable body (H1, metrics, links). The files below stay as a
+  // fallback if that middleware does not handle the path.
   // Group counties by state abbreviation for the state index pages and for
   // the "Counties in {state}" crawlable link block on each county page.
   const countiesByState = new Map<string, Row[]>();

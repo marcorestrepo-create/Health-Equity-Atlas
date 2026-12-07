@@ -11,9 +11,13 @@
  * pages, WebSite + Organization for home / methods) into the built
  * index.html BEFORE serving it.
  *
- * The React SPA is left fully intact — we only swap out <head> tags. React
- * mounts on #root exactly as before; hydration is unaffected because the body
- * and the script/asset tags are untouched.
+ * County and state routes also get a unique <body> article (H1, intro, metric
+ * table, internal links) inside #root. See server/crawlable.ts. A class on
+ * <html> hides that article before first paint for any client that runs
+ * scripts; createRoot() then replaces #root, so visitors do not see a flash
+ * or a second copy. Clients without JavaScript see the article as the page.
+ * Other routes still only swap <head> tags. The script and asset tags are
+ * left untouched.
  *
  * Anything that doesn't match one of the known route shapes falls through to
  * the normal static handler (which serves the unmodified index.html).
@@ -24,6 +28,12 @@ import path from "path";
 import { storage } from "./storage";
 import { getStateBySlug } from "../shared/state-meta";
 import { getResearchBySlug } from "./research";
+import {
+  buildCountyCrawlable,
+  buildStateCrawlable,
+  formatMetric,
+  warmCrawlableIndex,
+} from "./crawlable";
 
 const BASE_URL = "https://www.thepulseatlas.com";
 const DEFAULT_OG_IMAGE = `${BASE_URL}/og-image.png`;
@@ -41,13 +51,6 @@ function esc(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
-// A number formatter that drops trailing ".0" and gracefully handles nulls.
-function fmt(n: number | null | undefined, digits = 1): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return "n/a";
-  const rounded = Math.round(n * 10 ** digits) / 10 ** digits;
-  return String(rounded);
-}
-
 // ─── Per-page meta model ────────────────────────────────────────────────────
 interface PageMeta {
   title: string;
@@ -58,6 +61,11 @@ interface PageMeta {
   ogImage: string;
   /** Any number of JSON-LD objects to inject as <script type=application/ld+json>. */
   jsonLd: object[];
+  /**
+   * Escaped HTML placed inside #root for county and state pages.
+   * Omitted for every other route so those bodies stay as they are.
+   */
+  crawlableHtml?: string;
 }
 
 // ─── Shared JSON-LD blocks ──────────────────────────────────────────────────
@@ -88,35 +96,19 @@ function websiteAndOrgJsonLd(): object[] {
   ];
 }
 
-function countyDatasetJsonLd(
-  county: {
-    fips: string;
-    name: string;
-    state: string;
-    stateAbbr: string;
-  },
-  description: string,
-): object {
-  return {
-    "@context": "https://schema.org",
-    "@type": "Dataset",
-    name: `${county.name} ${county.state} Health Equity Data`,
-    description,
-    url: `${BASE_URL}/county/${county.fips}`,
-    creator: { "@type": "Organization", name: "Pulse Atlas" },
-    keywords: [
-      "health equity",
-      county.name.toLowerCase(),
-      county.state.toLowerCase(),
-      "uninsured rate",
-      "maternal health",
-    ],
-    spatialCoverage: {
-      "@type": "Place",
-      name: `${county.name}, ${county.state}`,
-    },
-  };
-}
+// Styles for the no-JS article. Scripted visitors match html.js and never
+// paint it. Injected only when a response actually contains #seo-snapshot.
+const SNAPSHOT_CSS = `<style id="seo-snapshot-css">
+html.js #seo-snapshot{display:none!important}
+#seo-snapshot{max-width:780px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;line-height:1.55;color:#28251D}
+#seo-snapshot h1{font-size:32px;line-height:1.2;margin:12px 0;color:#1A2744}
+#seo-snapshot h2{font-size:18px;margin:18px 0 8px;color:#1A2744}
+#seo-snapshot p,#seo-snapshot nav{margin:0 0 14px}
+#seo-snapshot table{border-collapse:collapse;width:100%;margin:8px 0 18px}
+#seo-snapshot th,#seo-snapshot td{text-align:left;padding:6px 8px;border-bottom:1px solid #e4dfd4;vertical-align:top}
+#seo-snapshot a{color:#9f2d2d}
+#seo-snapshot ul{padding-left:18px}
+</style>`;
 
 // ─── Route resolvers ────────────────────────────────────────────────────────
 function homeMeta(): PageMeta {
@@ -184,6 +176,7 @@ function stateMeta(slug: string): PageMeta | null {
   if (!s) return null;
   const title = `${s.name} Health Equity Atlas — County-by-County Data | Pulse Atlas`;
   const description = `Interactive health equity data for all counties in ${s.name}. Uninsured, maternal, chronic disease, provider access, environmental gaps. Peer-reviewed methodology.`;
+  const crawlable = buildStateCrawlable(s);
   return {
     title,
     description,
@@ -191,7 +184,8 @@ function stateMeta(slug: string): PageMeta | null {
     ogDescription: description,
     canonical: `${BASE_URL}/states/${s.slug}`,
     ogImage: DEFAULT_OG_IMAGE,
-    jsonLd: websiteAndOrgJsonLd(),
+    jsonLd: crawlable.jsonLd,
+    crawlableHtml: crawlable.html,
   };
 }
 
@@ -199,9 +193,10 @@ function countyMeta(fips: string): PageMeta | null {
   const c = storage.getCountyByFips(fips);
   if (!c) return null;
 
-  const uninsured = fmt(c.uninsuredRate);
-  const maternal = fmt(c.maternalMortalityRate);
-  const lifeExp = fmt(c.lifeExpectancy);
+  const uninsured = formatMetric(c.uninsuredRate);
+  const maternal = formatMetric(c.maternalMortalityRate);
+  const lifeExp = formatMetric(c.lifeExpectancy);
+  const crawlable = buildCountyCrawlable(c);
 
   const title = `${c.name}, ${c.state} Health Equity Data — Uninsured, Maternal, Mortality | Pulse Atlas`;
   const description = `Health equity metrics for ${c.name}, ${c.state}: uninsured rate ${uninsured}%, maternal mortality ${maternal}, life expectancy ${lifeExp} yrs, plus chronic disease and access gaps. Composite gap score, source-cited data.`;
@@ -214,12 +209,8 @@ function countyMeta(fips: string): PageMeta | null {
     ogDescription: description,
     canonical: `${BASE_URL}/county/${c.fips}`,
     ogImage: `${BASE_URL}/og/county/${c.fips}.png`,
-    jsonLd: [
-      countyDatasetJsonLd(
-        { fips: c.fips, name: c.name, state: c.state, stateAbbr: c.stateAbbr },
-        description,
-      ),
-    ],
+    jsonLd: crawlable.jsonLd,
+    crawlableHtml: crawlable.html,
   };
 }
 
@@ -381,13 +372,78 @@ export function injectMeta(shell: string, meta: PageMeta): string {
         (obj) =>
           `  <script type="application/ld+json" data-seo="dynamic">${JSON.stringify(
             obj,
-          )}</script>`,
+          ).replace(/</g, "\\u003c")}</script>`,
       )
       .join("\n");
     html = html.replace(/<\/head>/i, `${scripts}\n</head>`);
   }
 
+  if (meta.crawlableHtml) {
+    html = injectCrawlableBody(html, meta.crawlableHtml);
+  }
+
   return html;
+}
+
+/**
+ * Replace the shared homepage fallback (noscript + clipped prerender div)
+ * with one visible-in-source article inside #root.
+ *
+ * The article is real markup, not a noscript-only copy. A parser-blocking
+ * script adds `js` on <html> before #root is parsed, and the matching CSS
+ * hides #seo-snapshot for every client that runs scripts — including
+ * Googlebot — so it is not cloaking and it does not flash. React then
+ * replaces the children of #root.
+ */
+function injectCrawlableBody(html: string, article: string): string {
+  let out = html.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, "");
+  out = stripDivWithMarker(out, "data-prerender-seo");
+
+  if (!out.includes('id="seo-snapshot-css"') && !out.includes("id='seo-snapshot-css'")) {
+    out = out.replace(/<\/head>/i, `${SNAPSHOT_CSS}\n</head>`);
+  }
+
+  const boot = `<script>document.documentElement.classList.add("js")</script>`;
+  const root = `${boot}<div id="root">${article}</div>`;
+  const rootRe = /<div\s+id=["']root["']\s*>\s*<\/div>/i;
+  if (rootRe.test(out)) {
+    // Function replacer so metric text cannot be read as a $ pattern.
+    return out.replace(rootRe, () => root);
+  }
+  return out.replace(/<\/body>/i, () => `${root}</body>`);
+}
+
+function stripDivWithMarker(html: string, marker: string): string {
+  const idx = html.indexOf(marker);
+  if (idx === -1) return html;
+  const start = html.lastIndexOf("<div", idx);
+  if (start === -1 || idx - start > 300) return html;
+  const re = /<\/?div\b[^>]*>/gi;
+  re.lastIndex = start;
+  let depth = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    if (match[0].startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) {
+        const end = match.index + match[0].length;
+        return html.slice(0, start) + html.slice(end);
+      }
+    } else {
+      depth += 1;
+    }
+  }
+  return html;
+}
+
+/**
+ * Render the HTML this server would send for a path, given the SPA shell.
+ * Returns null when the path is not one of the SEO-managed routes.
+ */
+export function renderSeoHtml(shell: string, reqPath: string): string | null {
+  const meta = resolveMeta(reqPath);
+  if (!meta) return null;
+  return injectMeta(shell, meta);
 }
 
 // ─── Express middleware ──────────────────────────────────────────────────────
@@ -407,6 +463,12 @@ export function registerSeoMiddleware(app: Express, distPath: string): void {
     shell = fs.readFileSync(shellPath, "utf-8");
   } catch {
     shell = "";
+  }
+
+  try {
+    warmCrawlableIndex();
+  } catch (err) {
+    console.error("[seo] county index unavailable:", err);
   }
 
   app.use((req: Request, res: Response, next: NextFunction) => {
